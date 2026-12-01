@@ -1,0 +1,5 @@
+.claude/
+_test_*
+*.csv
+*.webm
+*.mp4
