@@ -125,7 +125,7 @@ $('#btn-calib').onclick = () => { SFX.init(); goStage(() => enterCalib()); };
 $('#btn-use-saved').onclick = () => {
   SFX.init();
   profile = load('ft_profiles', {})[student.name] || null;
-  if (profile && profile.kneeV !== 2) delete profile.standKnee;   // 예전 무릎 계산으로 잰 값 → 기본값 사용
+  if (profile && profile.kneeV !== 3) delete profile.standKnee;   // 굽힌 자세가 저장됐을 수 있는 예전 값 → 기본값 사용
   applyBallLook();
   goStage(() => enterCoach(0));
 };
@@ -364,7 +364,7 @@ function evalCk(id) {
 const CALIB = [
   { title: '① 위치 맞추기', desc: '카메라에서 2~3m 떨어져 <b>머리부터 발끝까지</b> 초록 틀 안에 들어오게 서세요.', say: '카메라 보정을 시작합니다. 머리부터 발끝까지 화면에 보이도록 서 주세요.', hold: 2,
     items: [['c-body', '온몸이 보여요'], ['c-dist', '알맞은 거리'], ['c-center', '화면 가운데'], ['c-light', '밝기 충분']] },
-  { title: '② 차렷 자세 측정', desc: '팔을 자연스럽게 내리고 <b>똑바로 서서</b> 3초간 멈추세요. 학생의 체형과 무릎 각도를 측정해요. <small class="muted">O자·X자 다리라서 무릎이 다 펴지지 않아 보여도 괜찮아요. 편하게 선 자세를 그 학생의 기준으로 삼아요.</small>', say: '팔을 내리고 똑바로 서서 3초간 멈춰 주세요.', hold: 3,
+  { title: '② 차렷 자세 측정', desc: '팔을 자연스럽게 내리고 <b>똑바로 서서</b> 3초간 멈추세요. 학생의 체형과 무릎 각도를 측정해요. <small class="muted">O자·X자 다리라서 무릎이 다 펴지지 않아 보여도 괜찮아요. 다 편 자세인지 선생님이 확인하면 그 자세를 기준으로 삼아요.</small>', say: '팔을 내리고 똑바로 서서 3초간 멈춰 주세요.', hold: 3,
     items: [['c-body', '온몸이 보여요'], ['c-straight', '무릎 펴고 똑바로'], ['c-armsdown', '두 팔 내리기']] },
   { title: '③ 팔 뻗기 측정', desc: '<b>슈팅 손</b>을 머리 위로 최대한 쭉 뻗고 2초간 멈추세요. 팔로스루 기준 높이를 측정해요.', say: '슈팅 손을 머리 위로 쭉 뻗고 2초간 멈춰 주세요.', hold: 2,
     items: [['c-up', '손을 머리 위로'], ['c-straightarm', '팔꿈치 쭉 펴기']] },
@@ -374,6 +374,7 @@ const CALIB = [
   { title: '⑤ 보정 완료!', desc: '', say: '보정이 끝났어요. 이제 실제 공을 내려놓고 손을 올려 보세요. 화면 속 공이 내 공과 같은 크기로 보여요.', hold: 0, items: [] },
 ];
 const CALIB_DONE = CALIB.length - 1;
+const KNEE_AUTO = 165;   // 이 각도 이상이면 무릎을 다 편 것으로 자동 인정
 const calib = { i: 0, holdStart: 0, prog: 0, results: [], samples: [], hint: '', bright: 128, brightAt: 0 };
 const bcv = document.createElement('canvas'); bcv.width = 32; bcv.height = 18;
 function measureBright(now) {
@@ -392,7 +393,7 @@ function enterCalib() {
 }
 function startCalibStep() {
   const st = CALIB[calib.i];
-  calib.holdStart = 0; calib.prog = 0; calib.samples = []; calib.results = []; calib.kh = [];
+  calib.holdStart = 0; calib.prog = 0; calib.samples = []; calib.results = []; calib.kh = []; calib.kneeOK = null; calib.kneeAsk = false;
   buildCalibPanel();
   Voice.say(st.say, { force: true });
 }
@@ -419,20 +420,24 @@ function updateCalib(now) {
     else if (calib.bright <= 55) hint = '화면이 어두워요. 불을 켜거나 밝은 곳으로 가세요.';
   } else if (calib.i === 1) {
     r.push({ id: 'c-body', ok: vis });
-    // 무릎 각도가 1.5초 동안 거의 변하지 않으면(가만히 선 상태) 그 각도를 이 학생의 '곧게 선 자세'로 인정
-    if (vis) calib.kh.push({ t: now, k: M.knee });
+    // 165° 이상이면 자동 통과. 그보다 작으면 다리 모양 때문인지 굽힌 것인지 각도만으로는
+    // 구분할 수 없으므로, 가만히 선 상태에서 선생님이 눈으로 보고 확인해야 통과한다.
+    if (vis) calib.kh.push({ t: now, k: M.knee }); else calib.kh = [];
     calib.kh = calib.kh.filter(x => now - x.t < 1500);
     const ks = calib.kh.map(x => x.k);
     const steady = ks.length >= 10 && calib.kh[0].t < now - 1200 && Math.max(...ks) - Math.min(...ks) < 7;
-    const fullyStraight = vis && M.knee > 155;
-    const personal = vis && !fullyStraight && steady && M.knee > 130;
+    const fullyStraight = vis && M.knee >= KNEE_AUTO;
+    // 확인한 뒤 자세가 달라지면 확인을 취소
+    if (calib.kneeOK != null && (!vis || Math.abs(M.knee - calib.kneeOK) > 8)) calib.kneeOK = null;
+    const personal = vis && !fullyStraight && calib.kneeOK != null;
     const straight = fullyStraight || personal;
     const down = vis && M.wristUp < -0.55 && M.gWristUp < -0.55;
-    r.push({ id: 'c-straight', ok: straight, val: vis ? Math.round(M.knee) + '°' + (personal ? ' (내 기준)' : '') : '' });
+    calib.kneeAsk = vis && !straight && down && steady && M.knee > 130;
+    r.push({ id: 'c-straight', ok: straight, val: vis ? Math.round(M.knee) + '°' + (personal ? ' (확인함)' : '') : '' });
     r.push({ id: 'c-armsdown', ok: down });
     hint = !vis ? '온몸이 화면에 보이게 서 주세요.'
-      : !straight ? (M.knee > 130 ? '무릎을 편하게 펴고 그대로 가만히 서 있어 주세요. O자 다리여도 괜찮아요.' : '무릎을 펴고 똑바로 서세요.')
-      : !down ? '두 팔을 몸 옆으로 내리세요.' : '';
+      : !down ? '두 팔을 몸 옆으로 내리세요.'
+      : !straight ? (calib.kneeAsk ? '무릎을 다 폈다면 선생님이나 친구가 확인 버튼을 눌러 주세요.' : '무릎을 끝까지 펴고 가만히 서 주세요.') : '';
     if (r.every(x => x.ok)) calib.samples.push({ torso: M.torso, knee: M.knee, elbow: M.elbow, h: (M.bodyBot - M.bodyTop) / H, shW: dist(P.px[11], P.px[12]) / M.torso });
   } else if (calib.i === 2) {
     const up = !!(M && M.upperOK) && M.wristUp > 0.55;
@@ -482,7 +487,7 @@ function finishCalibStep() {
     profile = Object.assign(profile || {}, {
       torsoN: median(s.map(x => x.torso)) / cv.height,
       standKnee: clamp(median(s.map(x => x.knee)), 130, 181),
-      kneeV: 2,
+      kneeV: 3,
       elbowStraight: clamp(median(s.map(x => x.elbow)), 150, 180),
       heightN: median(s.map(x => x.h)),
       shW: median(s.map(x => x.shW)),
@@ -1332,8 +1337,11 @@ function buildCalibPanel() {
     ${checklistHTML(st.items)}
     <div class="hold"><div id="holdbar"></div></div>
     <div class="hint" id="hint">잠시만요...</div>
+    ${calib.i === 1 ? '<button class="btn primary" id="p-knee" hidden>✔ 무릎을 다 편 자세가 맞아요 (선생님 확인)</button>' : ''}
     <div class="btn-row"><button class="btn small" id="p-skip">${st.ball ? '공이 없어요 (건너뛰기)' : '이 단계 건너뛰기'}</button></div>`;
   $('#p-skip').onclick = () => { if (phase === 'calib') finishCalibStep(); };
+  const kb = $('#p-knee');
+  if (kb) kb.onclick = () => { if (phase === 'calib' && calib.kneeAsk && M) { calib.kneeOK = median(calib.kh.map(x => x.k)); SFX.checkOk(); } };
 }
 function figSVG(kind) {
   const C = '#cfd8e6', D = '#7c8798', O = '#ff7a1a';
@@ -1484,6 +1492,7 @@ function renderLastShot(ev) {
 }
 function tickPanel(now) {
   let results = [], hint = null, prog = null, good = false;
+  const kb = $('#p-knee'); if (kb) kb.hidden = !(phase === 'calib' && calib.i === 1 && calib.kneeAsk);
   if (phase === 'calib') { results = calib.results; hint = calib.hint; prog = calib.prog; good = calib.prog > 0; }
   else if (phase === 'coach' && !coach.complete) {
     const st = STEPS[coach.i];
